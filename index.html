@@ -1,0 +1,316 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Wave on a String — Interactive Simulation</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <style>
+    body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, Arial; margin: 0; display:flex; flex-direction:column; height:100vh; }
+    header { padding:12px 16px; background:#0b5; color:#012; font-weight:600; }
+    #controls { display:flex; gap:12px; padding:12px; align-items:center; flex-wrap:wrap; background:#f6f6f6; }
+    label { font-size:13px; color:#222; }
+    canvas { background: #111; display:block; width:100%; height:60vh; }
+    .btn { padding:8px 12px; border-radius:6px; border:1px solid #ccc; background:#fff; cursor:pointer; }
+    .btn.primary { background:#0b5; color:#fff; border-color:#089; }
+    .small { font-size:13px; padding:6px 8px; }
+    .group { display:flex; gap:8px; align-items:center; }
+    .range { width:180px; }
+    footer { padding:8px 12px; font-size:13px; color:#444; background:#fafafa; margin-top:auto; }
+  </style>
+</head>
+<body>
+  <header>Wave on a String — Interactive Simulation</header>
+
+  <div id="controls">
+    <div class="group">
+      <button id="playPause" class="btn primary">Pause</button>
+      <button id="reset" class="btn">Reset</button>
+    </div>
+
+    <div class="group">
+      <label for="damping">Damping</label>
+      <input id="damping" class="range" type="range" min="0" max="0.1" step="0.001" value="0.01">
+      <span id="dampingVal">0.010</span>
+      <button id="dampingToggle" class="btn small">On</button>
+    </div>
+
+    <div class="group">
+      <label>Source</label>
+      <button id="manualBtn" class="btn small">Manual (Pluck)</button>
+      <button id="autoBtn" class="btn small">Automatic</button>
+      <label for="freq" style="margin-left:8px">Freq</label>
+      <input id="freq" type="range" min="0.5" max="10" step="0.1" value="2" class="range">
+      <span id="freqVal">2.0 Hz</span>
+    </div>
+
+    <div class="group">
+      <label for="speed">Sim Speed</label>
+      <input id="speed" type="range" min="0.2" max="2.0" step="0.1" value="1" class="range">
+      <span id="speedVal">1.0x</span>
+    </div>
+  </div>
+
+  <canvas id="canvas"></canvas>
+
+  <footer>Click and drag on the string to pluck (when Manual is active). Toggle Automatic to inject a sinusoidal source at the left end.</footer>
+
+<script>
+(() => {
+  const canvas = document.getElementById('canvas');
+  const ctx = canvas.getContext('2d', { alpha: false });
+
+  // Controls
+  const playPauseBtn = document.getElementById('playPause');
+  const resetBtn = document.getElementById('reset');
+  const dampingSlider = document.getElementById('damping');
+  const dampingVal = document.getElementById('dampingVal');
+  const dampingToggle = document.getElementById('dampingToggle');
+  const manualBtn = document.getElementById('manualBtn');
+  const autoBtn = document.getElementById('autoBtn');
+  const freqSlider = document.getElementById('freq');
+  const freqVal = document.getElementById('freqVal');
+  const speedSlider = document.getElementById('speed');
+  const speedVal = document.getElementById('speedVal');
+
+  // Canvas sizing
+  function resize() {
+    canvas.width = canvas.clientWidth * devicePixelRatio;
+    canvas.height = canvas.clientHeight * devicePixelRatio;
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  // Simulation parameters
+  const N = 300; // number of discrete points
+  let u = new Float32Array(N);      // current displacement
+  let uPrev = new Float32Array(N);  // previous displacement
+  let uNext = new Float32Array(N);  // next displacement
+  let velocity = new Float32Array(N); // optional velocity (for damping)
+  const dx = 1; // spatial step (arbitrary units)
+  let c = 1.0; // wave speed
+  let dt = 0.02; // time step
+  let running = true;
+  let damping = parseFloat(dampingSlider.value);
+  let dampingEnabled = true;
+  let manualMode = true;
+  let autoMode = false;
+  let sourceFreq = parseFloat(freqSlider.value);
+  let simSpeed = parseFloat(speedSlider.value);
+  let time = 0;
+
+  // Initialize string (flat)
+  function reset() {
+    u.fill(0);
+    uPrev.fill(0);
+    uNext.fill(0);
+    velocity.fill(0);
+    time = 0;
+  }
+  reset();
+
+  // Finite-difference coefficient (simple explicit scheme)
+  // stability: dt <= dx / c for this simple scheme; we keep dt small.
+  function step() {
+    const r = (c * dt / dx) ** 2;
+    // interior points
+    for (let i = 1; i < N - 1; i++) {
+      // wave equation discrete update with damping applied to velocity
+      uNext[i] = 2 * u[i] - uPrev[i] + r * (u[i+1] - 2*u[i] + u[i-1]);
+      if (dampingEnabled && damping > 0) {
+        // simple damping: reduce amplitude proportional to previous velocity
+        const vel = (u[i] - uPrev[i]) / dt;
+        uNext[i] -= damping * vel * dt;
+      }
+    }
+
+    // boundary conditions
+    // left end: if autoMode, inject sinusoidal displacement; else fixed or free
+    if (autoMode) {
+      const src = Math.sin(2 * Math.PI * sourceFreq * time) * 0.6;
+      uNext[0] = src;
+      uNext[1] = 2*u[1] - uPrev[1] + r*(u[2] - 2*u[1] + uNext[0]);
+    } else {
+      // fixed ends (zero displacement)
+      uNext[0] = 0;
+      uNext[N-1] = 0;
+    }
+
+    // swap arrays
+    let tmp = uPrev; uPrev = u; u = uNext; uNext = tmp;
+    time += dt * simSpeed;
+  }
+
+  // Drawing
+  function draw() {
+    const w = canvas.width, h = canvas.height;
+    ctx.fillStyle = '#111';
+    ctx.fillRect(0, 0, w, h);
+
+    // draw center line
+    const midY = h * 0.5;
+    ctx.strokeStyle = '#333';
+    ctx.lineWidth = Math.max(1, devicePixelRatio);
+    ctx.beginPath();
+    ctx.moveTo(0, midY);
+    ctx.lineTo(w, midY);
+    ctx.stroke();
+
+    // draw string
+    ctx.strokeStyle = '#0ff';
+    ctx.lineWidth = 2 * devicePixelRatio;
+    ctx.beginPath();
+    for (let i = 0; i < N; i++) {
+      const x = (i / (N - 1)) * w;
+      const y = midY + u[i] * (h * 0.35); // scale displacement
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+
+    // draw nodes (optional)
+    ctx.fillStyle = '#0ff';
+    for (let i = 0; i < N; i += Math.floor(N/30)) {
+      const x = (i / (N - 1)) * w;
+      const y = midY + u[i] * (h * 0.35);
+      ctx.beginPath();
+      ctx.arc(x, y, 2 * devicePixelRatio, 0, Math.PI*2);
+      ctx.fill();
+    }
+  }
+
+  // Animation loop
+  function frame() {
+    if (running) {
+      // perform multiple steps per frame depending on simSpeed for stability
+      const steps = Math.max(1, Math.round(1 * simSpeed));
+      for (let s = 0; s < steps; s++) step();
+    }
+    draw();
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+
+  // Controls wiring
+  playPauseBtn.addEventListener('click', () => {
+    running = !running;
+    playPauseBtn.textContent = running ? 'Pause' : 'Play';
+    playPauseBtn.classList.toggle('primary', running);
+  });
+
+  resetBtn.addEventListener('click', () => {
+    reset();
+  });
+
+  dampingSlider.addEventListener('input', () => {
+    damping = parseFloat(dampingSlider.value);
+    dampingVal.textContent = damping.toFixed(3);
+  });
+
+  dampingToggle.addEventListener('click', () => {
+    dampingEnabled = !dampingEnabled;
+    dampingToggle.textContent = dampingEnabled ? 'On' : 'Off';
+    dampingToggle.classList.toggle('primary', dampingEnabled);
+  });
+
+  manualBtn.addEventListener('click', () => {
+    manualMode = true;
+    autoMode = false;
+    manualBtn.classList.add('primary');
+    autoBtn.classList.remove('primary');
+  });
+
+  autoBtn.addEventListener('click', () => {
+    autoMode = !autoMode;
+    if (autoMode) {
+      manualMode = false;
+      autoBtn.classList.add('primary');
+      manualBtn.classList.remove('primary');
+    } else {
+      autoBtn.classList.remove('primary');
+    }
+  });
+
+  freqSlider.addEventListener('input', () => {
+    sourceFreq = parseFloat(freqSlider.value);
+    freqVal.textContent = sourceFreq.toFixed(1) + ' Hz';
+  });
+
+  speedSlider.addEventListener('input', () => {
+    simSpeed = parseFloat(speedSlider.value);
+    speedVal.textContent = simSpeed.toFixed(1) + 'x';
+  });
+
+  // Mouse interaction for manual pluck
+  let isDragging = false;
+  let dragIndex = -1;
+  function canvasToIndex(clientX) {
+    const rect = canvas.getBoundingClientRect();
+    const x = (clientX - rect.left) / rect.width;
+    return Math.max(0, Math.min(N-1, Math.round(x * (N-1))));
+  }
+
+  canvas.addEventListener('pointerdown', (e) => {
+    if (!manualMode) return;
+    isDragging = true;
+    dragIndex = canvasToIndex(e.clientX);
+    // set initial displacement based on vertical position
+    const rect = canvas.getBoundingClientRect();
+    const y = e.clientY - rect.top;
+    const midY = rect.height * 0.5;
+    const disp = (midY - y) / rect.height * 2.0; // scale
+    applyPluck(dragIndex, disp);
+    canvas.setPointerCapture(e.pointerId);
+  });
+
+  canvas.addEventListener('pointermove', (e) => {
+    if (!isDragging || !manualMode) return;
+    const idx = canvasToIndex(e.clientX);
+    const rect = canvas.getBoundingClientRect();
+    const y = e.clientY - rect.top;
+    const midY = rect.height * 0.5;
+    const disp = (midY - y) / rect.height * 2.0;
+    applyPluck(idx, disp);
+  });
+
+  canvas.addEventListener('pointerup', (e) => {
+    if (!manualMode) return;
+    isDragging = false;
+    dragIndex = -1;
+    canvas.releasePointerCapture(e.pointerId);
+  });
+
+  function applyPluck(centerIdx, amplitude) {
+    // apply a smooth localized displacement to u and uPrev
+    const radius = Math.max(2, Math.floor(N * 0.02));
+    for (let i = -radius; i <= radius; i++) {
+      const idx = centerIdx + i;
+      if (idx < 0 || idx >= N) continue;
+      const weight = Math.cos((i / (radius + 0.0001)) * Math.PI) * 0.5 + 0.5;
+      const val = amplitude * weight;
+      u[idx] = val;
+      uPrev[idx] = val; // start with zero velocity
+    }
+  }
+
+  // keyboard shortcuts
+  window.addEventListener('keydown', (e) => {
+    if (e.key === ' ') { // space toggles play/pause
+      e.preventDefault();
+      playPauseBtn.click();
+    } else if (e.key === 'r') {
+      resetBtn.click();
+    } else if (e.key === 'a') {
+      autoBtn.click();
+    } else if (e.key === 'm') {
+      manualBtn.click();
+    }
+  });
+
+  // initial UI state
+  dampingVal.textContent = damping.toFixed(3);
+  freqVal.textContent = sourceFreq.toFixed(1) + ' Hz';
+  speedVal.textContent = simSpeed.toFixed(1) + 'x';
+  manualBtn.classList.add('primary');
+})();
+</script>
+</body>
+</html>
